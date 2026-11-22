@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: 2026 Rémy O
+
 use std::cmp::max;
 use std::collections::HashMap;
 
@@ -6,7 +9,205 @@ use num_bigint::BigInt;
 // Merging hyperparameters
 const DENSE_LIMIT: u32 = 100;
 const MAX_WEIGHT: usize = 100;
-const MIN_EXCESS: usize = 512;
+const MIN_EXCESS: usize = 256;
+
+// Relations used in class group computations are just sums of prime ideals.
+pub type ClsRel = Vec<(i32, i32)>;
+
+pub(crate) fn filter_cls<F>(rels: Vec<Vec<i32>>, logfunc: F) -> Vec<ClsRel>
+where
+    F: Fn(String),
+{
+    let mut basis: Vec<i32> = Vec::with_capacity(rels.len());
+    let mut basis_idx = HashMap::<i32, i32>::new();
+
+    let mut filtered = Vec::with_capacity(rels.len());
+    for ideals in rels {
+        let mut mapped = Vec::with_capacity(ideals.len());
+        for p in ideals {
+            let e = if p < 0 { -1 } else { 1 };
+            let p = p.abs();
+            let idx = if !basis_idx.contains_key(&p) {
+                let idx = basis.len() as i32;
+                basis.push(p);
+                basis_idx.insert(p, idx);
+                idx
+            } else {
+                basis_idx[&p]
+            };
+            mapped.push((idx, e));
+        }
+        // Collate exponents
+        simplify_rel_int(&mut mapped);
+        filtered.push(mapped);
+    }
+
+    for maxmult in [
+        4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100,
+    ] {
+        merge_cls(&mut filtered, basis.len(), maxmult, &logfunc);
+        clear_excess_cls(&mut filtered, basis.len(), 10, &logfunc);
+        if filtered.iter().map(|r| r.len()).sum::<usize>() > filtered.len() * MAX_WEIGHT {
+            break;
+        }
+    }
+    clear_excess_cls(&mut filtered, basis.len(), 1, &logfunc);
+
+    let mut newrels = Vec::with_capacity(filtered.len());
+    for idxs in filtered {
+        let rel: ClsRel = idxs
+            .into_iter()
+            .map(|(idx, e)| (basis[idx as usize], e))
+            .collect();
+        newrels.push(rel);
+    }
+    newrels
+}
+
+fn merge_cls<F>(rels: &mut Vec<ClsRel>, ncols: usize, maxmult: usize, logfunc: F)
+where
+    F: Fn(String),
+{
+    let mut counts = vec![0_u32; ncols];
+    for r in rels.iter() {
+        for &(x, _) in r {
+            counts[x as usize] += 1;
+        }
+    }
+    let nr = rels.len();
+    let nc = counts.iter().filter(|&&x| x != 0).count();
+    // Select all pivots and order by increasing multiplicity.
+    let mut pivots = vec![];
+    for (idx, &c) in counts.iter().enumerate() {
+        if 0 < c && c as usize <= maxmult {
+            pivots.push(idx as i32);
+        }
+    }
+    pivots.sort_by_key(|&idx| counts[idx as usize]);
+    // Build reverse index
+    let mut revidx = HashMap::<i32, Vec<usize>>::new();
+    for &p in &pivots {
+        revidx.insert(p, vec![]);
+    }
+    for (ridx, r) in rels.iter().enumerate() {
+        for &(x, _) in r {
+            if counts[x as usize] as usize <= maxmult {
+                revidx.get_mut(&x).unwrap().push(ridx);
+            }
+        }
+    }
+    let weight = |rel: &ClsRel| -> usize {
+        let mut res = 0;
+        for &(x, _) in rel {
+            if counts[x as usize] < DENSE_LIMIT {
+                res += 1;
+            }
+        }
+        res
+    };
+
+    // Perform merge
+    let mut pivoted = vec![false; ncols];
+    let mut n_pivoted = 0;
+    let n_pivots = pivots.len();
+    for p in pivots {
+        if pivoted[p as usize] {
+            continue;
+        }
+        let prels = revidx.get_mut(&p).unwrap();
+        prels.retain(|&ridx| rels[ridx].len() > 0);
+        if prels.len() == 0 {
+            continue; // all eliminated
+        }
+        prels.sort_by_key(|&ridx| weight(&rels[ridx]));
+        // Smallest relation is the pivot
+        let pividx = prels[0];
+        let piv = rels[pividx].clone(); // FIXME: avoid clone?
+        assert!(piv.len() > 0);
+        // Only pivot if coefficient is ±1
+        let piv_coef = piv.iter().find(|&&(idx, _)| idx == p).unwrap().1;
+        if piv_coef.abs() != 1 {
+            continue;
+        }
+        //assert!(piv.1.contains(&(p as i32)));
+        for &tgt in &prels[1..] {
+            let rel_tgt = &mut rels[tgt];
+            let tgt_coef = if let Some(tgt_pair) = rel_tgt.iter().find(|&&(idx, _)| idx == p) {
+                -piv_coef * tgt_pair.1
+            } else {
+                continue; // cannot pivot.
+            };
+            for &(idx, c) in &piv {
+                rel_tgt.push((idx, c * tgt_coef));
+            }
+            simplify_rel_int(rel_tgt);
+        }
+        // Clear pivot
+        for (x, _) in piv {
+            pivoted[x as usize] = true;
+        }
+        rels[pividx].clear();
+        n_pivoted += 1;
+    }
+    rels.retain(|r| r.len() > 0);
+    logfunc(format!(
+        "{maxmult}-merge: {nc} columns {nr} rows excess={} pivots={n_pivoted}/{n_pivots}",
+        nr - nc
+    ));
+}
+
+fn simplify_rel_int(rel: &mut ClsRel) {
+    rel.sort();
+    for i in 1..rel.len() {
+        // Merge duplicates to the right
+        if rel[i - 1].0 == rel[i].0 {
+            rel[i].1 += rel[i - 1].1;
+            rel[i - 1] = (0, 0);
+        }
+    }
+    rel.retain(|&(_, y)| y != 0);
+}
+
+fn clear_excess_cls<F>(rels: &mut Vec<ClsRel>, ncols: usize, ratio: usize, logfunc: F) -> usize
+where
+    F: Fn(String),
+{
+    let mut counts = vec![0_u32; ncols];
+    for r in rels.iter() {
+        for &(x, _) in r {
+            counts[x as usize] += 1;
+        }
+    }
+    let nr = rels.len();
+    let nc = counts.iter().filter(|&&n| n != 0).count();
+    let excess = nr - nc;
+    if excess <= MIN_EXCESS + ratio {
+        return 0;
+    }
+
+    let weight = |rel: &ClsRel| -> usize {
+        let mut res = 0;
+        for &(x, _) in rel {
+            if counts[x as usize] < DENSE_LIMIT {
+                res += 1;
+            }
+        }
+        res
+    };
+    let mut idx: Vec<usize> = (0..rels.len()).collect();
+    idx.sort_by_key(|&ridx| weight(&rels[ridx]));
+    let to_remove = (excess - MIN_EXCESS) / ratio;
+    let score_min = weight(&rels[idx[idx.len().saturating_sub(to_remove)]]);
+    let score_max = weight(&rels[idx[idx.len() - 1]]);
+    for &i in &idx[idx.len().saturating_sub(to_remove)..] {
+        rels[i].clear()
+    }
+    rels.retain(|r| !r.is_empty());
+    logfunc(format!(
+        "Purged {to_remove} relations with score {score_min}..{score_max}"
+    ));
+    to_remove
+}
 
 // A relation used in factoring: x^2 = y^2 * product(pi) modulo N.
 pub type SqRel = (BigInt, BigInt, Vec<i32>);
@@ -300,4 +501,22 @@ fn test_simplify_rel() {
     );
     assert_eq!(r.1, BigInt::from(3 * 19 * 41));
     assert_eq!(r.2, vec![0, 4, 5, 8, 9, 13, 15]);
+}
+
+#[test]
+fn test_simplify_rel_int() {
+    #[rustfmt::skip]
+    let mut r = vec![
+        // Some primes appear > 2 times
+        (1, 3),
+        (2, 3),
+        (1, 2),
+        (3, 3),
+        (1, -4),
+        (5, 3),
+        (3, -3),
+        (5, -1),
+    ];
+    simplify_rel_int(&mut r);
+    assert_eq!(r, vec![(1, 1), (2, 3), (5, 2)]);
 }

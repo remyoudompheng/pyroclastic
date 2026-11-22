@@ -27,7 +27,29 @@ mod pyroclastic_rust {
     }
 
     #[pymodule_export]
+    use super::merge_relations_cls;
+    #[pymodule_export]
     use super::merge_relations_gf2;
+}
+
+
+#[pyfunction]
+#[pyo3(signature=(rels, logger=None),
+        text_signature="(rels: list[list[int]], logger=None)")]
+fn merge_relations_cls(
+    py: Python<'_>,
+    rels: Vec<Vec<i32>>,
+    logger: Option<Py<PyAny>>,
+) -> Vec<Vec<(i32, i32)>> {
+    let logfunc = |s: String| {
+        if let Some(l) = &logger {
+            let _ = l.call_method1(py, "info", (s,));
+        }
+    };
+    crate::filter::filter_cls(
+        rels,
+        logfunc,
+    )
 }
 
 #[pyfunction]
