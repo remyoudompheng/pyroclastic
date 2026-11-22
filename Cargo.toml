@@ -19,6 +19,7 @@ pyo3 = { version = "0.26", features = ["abi3-py37", "extension-module", "num-big
 num-bigint = "0.4" # consistency with pyo3
 num-integer = "0.1"
 num-traits = "0.2"
+petgraph = "0.8"
 
 [profile.release]
 debug = 2
