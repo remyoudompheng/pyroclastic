@@ -32,13 +32,13 @@ mod pyroclastic_rust {
     use super::merge_relations_gf2;
 }
 
-
 #[pyfunction]
-#[pyo3(signature=(rels, logger=None),
-        text_signature="(rels: list[list[int]], logger=None)")]
+#[pyo3(signature=(rels, outdir, logger=None),
+        text_signature="(rels: list[list[int]], outdir: str | None, logger=None)")]
 fn merge_relations_cls(
     py: Python<'_>,
     rels: Vec<Vec<i32>>,
+    outdir: Option<String>,
     logger: Option<Py<PyAny>>,
 ) -> Vec<Vec<(i32, i32)>> {
     let logfunc = |s: String| {
@@ -46,10 +46,7 @@ fn merge_relations_cls(
             let _ = l.call_method1(py, "info", (s,));
         }
     };
-    crate::filter::filter_cls(
-        rels,
-        logfunc,
-    )
+    crate::filter::filter_cls(rels, outdir.as_ref().map(|s| s.as_str()), logfunc)
 }
 
 #[pyfunction]

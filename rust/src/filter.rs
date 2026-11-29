@@ -3,6 +3,8 @@
 
 use std::cmp::max;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
 
 use num_bigint::BigInt;
 
@@ -14,7 +16,7 @@ const MIN_EXCESS: usize = 256;
 // Relations used in class group computations are just sums of prime ideals.
 pub type ClsRel = Vec<(i32, i32)>;
 
-pub(crate) fn filter_cls<F>(rels: Vec<Vec<i32>>, logfunc: F) -> Vec<ClsRel>
+pub(crate) fn filter_cls<F>(rels: Vec<Vec<i32>>, outdir: Option<&str>, logfunc: F) -> Vec<ClsRel>
 where
     F: Fn(String),
 {
@@ -42,16 +44,22 @@ where
         filtered.push(mapped);
     }
 
+    let mut pivots = vec![];
     for maxmult in [
         4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100,
     ] {
-        merge_cls(&mut filtered, basis.len(), maxmult, &logfunc);
+        merge_cls(&mut filtered, &mut pivots, basis.len(), maxmult, &logfunc);
         clear_excess_cls(&mut filtered, basis.len(), 10, &logfunc);
         if filtered.iter().map(|r| r.len()).sum::<usize>() > filtered.len() * MAX_WEIGHT {
             break;
         }
     }
     clear_excess_cls(&mut filtered, basis.len(), 1, &logfunc);
+
+    if let Some(dest) = outdir {
+        write_pivots(&format!("{dest}/relations.removed"), &basis, &pivots).unwrap();
+        write_rels(&format!("{dest}/relations.filtered"), &basis, &filtered).unwrap();
+    }
 
     let mut newrels = Vec::with_capacity(filtered.len());
     for idxs in filtered {
@@ -64,8 +72,54 @@ where
     newrels
 }
 
-fn merge_cls<F>(rels: &mut Vec<ClsRel>, ncols: usize, maxmult: usize, logfunc: F)
-where
+/// Write removed relations in format p = Product(l^e)
+/// in reversed order.
+fn write_pivots(
+    dest_path: &str,
+    basis: &[i32],
+    rels: &[(i32, ClsRel)],
+) -> Result<(), std::io::Error> {
+    let w = File::create(dest_path)?;
+    let mut bufw = std::io::BufWriter::new(w);
+    let mut line: Vec<u8> = vec![];
+    for (pidx, rel) in rels.iter().rev() {
+        line.clear();
+
+        write!(&mut line, "{} =", basis[*pidx as usize]).unwrap();
+        for &(lidx, e) in rel {
+            write!(line, " {}^{e}", basis[lidx as usize]).unwrap();
+        }
+        line.push(b'\n');
+        bufw.write_all(&line)?;
+    }
+    Ok(())
+}
+
+/// Write relations in format Product(l^e) = 1.
+fn write_rels(dest_path: &str, basis: &[i32], rels: &[ClsRel]) -> Result<(), std::io::Error> {
+    // Write filtered relations
+    let w = File::create(dest_path)?;
+    let mut bufw = std::io::BufWriter::new(w);
+    let mut line: Vec<u8> = vec![];
+    for rel in rels {
+        line.clear();
+        assert!(rel.len() > 0);
+        for &(lidx, e) in rel {
+            write!(line, " {}^{e}", basis[lidx as usize]).unwrap();
+        }
+        line.push(b'\n');
+        bufw.write_all(&line[1..])?;
+    }
+    Ok(())
+}
+
+fn merge_cls<F>(
+    rels: &mut Vec<ClsRel>,
+    pivotrels: &mut Vec<(i32, ClsRel)>,
+    ncols: usize,
+    maxmult: usize,
+    logfunc: F,
+) where
     F: Fn(String),
 {
     let mut counts = vec![0_u32; ncols];
@@ -122,7 +176,7 @@ where
         prels.sort_by_key(|&ridx| weight(&rels[ridx]));
         // Smallest relation is the pivot
         let pividx = prels[0];
-        let piv = rels[pividx].clone(); // FIXME: avoid clone?
+        let mut piv = rels[pividx].clone(); // FIXME: avoid clone?
         assert!(piv.len() > 0);
         // Only pivot if coefficient is ±1
         let piv_coef = piv.iter().find(|&&(idx, _)| idx == p).unwrap().1;
@@ -143,9 +197,15 @@ where
             simplify_rel_int(rel_tgt);
         }
         // Clear pivot
-        for (x, _) in piv {
+        for &(x, _) in &piv {
             pivoted[x as usize] = true;
         }
+        // p = -piv_coef * (piv - p^piv_coef)
+        piv.retain(|&(l, _)| l != p);
+        for (_l, e) in piv.iter_mut() {
+            *e *= -piv_coef;
+        }
+        pivotrels.push((p, piv));
         rels[pividx].clear();
         n_pivoted += 1;
     }
