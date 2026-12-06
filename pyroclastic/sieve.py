@@ -294,7 +294,7 @@ def get_params2(N: int, bias: float | None = None) -> tuple:
     return res[1:]
 
 
-GPU_LOCK: list[tuple[int, object]] = [(0, Semaphore(1))]
+GPU_LOCK: list[tuple[int, object]] = [(i, Semaphore(1)) for i in range(16)]
 
 
 class Siever:
@@ -309,6 +309,7 @@ class Siever:
 
     def __init__(self, wargs):
         self.wargs = wargs
+        ngpu = wargs["ngpu"]
         primes = wargs["primes"]
         roots = wargs["roots"]
         AFACS = wargs["AFACS"]
@@ -358,7 +359,7 @@ class Siever:
 
         proc = current_process()
         proc_id = proc._identity or (0,)
-        self.gpu_idx = proc_id[-1] % len(GPU_LOCK)
+        self.gpu_idx = proc_id[-1] % ngpu
         self.device_id = GPU_LOCK[self.gpu_idx][0]
         mgr = kp.Manager(self.device_id)
         gpu_name = mgr.get_device_properties().get("device_name", "unknown")
@@ -879,8 +880,7 @@ def main():
 
 
 def main_impl(args: argparse.Namespace):
-    while len(GPU_LOCK) < args.ngpu:
-        GPU_LOCK.append((len(GPU_LOCK), Semaphore(1)))
+    assert args.ngpu <= len(GPU_LOCK)
 
     N = args.N
     D = -abs(N)
@@ -943,6 +943,7 @@ def main_impl(args: argparse.Namespace):
 
     WARGS = {
         "USE_SIEVER2": USE_SIEVER2,
+        "ngpu": args.ngpu,
         "primes": primes,
         "roots": roots,
         "D": D,
@@ -1026,9 +1027,9 @@ def main_impl(args: argparse.Namespace):
                 needed = max(500, min(20000, 2 * abs(curexc)))
                 next_check = gap + needed
 
-    # Don't wait for pending sieve jobs
-    sieve_pool.terminate()
+    # Stop pending jobs but don't use terminate() to avoid corrupted GPU_LOCK
     sieve_pool.close()
+    del sieve_pool
     dt = time.monotonic() - start_time
     avg_speed = sieved / dt
     rel_speed = _nr / dt
