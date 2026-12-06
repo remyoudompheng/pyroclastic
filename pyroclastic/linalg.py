@@ -36,6 +36,7 @@ from . import linalg_alt
 from . import lingen
 from . import gpu
 from . import relations
+import pyroclastic.pyroclastic_rust as pyroclastic_rust
 import pyroclastic_flint_extras as flint_extras
 
 
@@ -915,8 +916,10 @@ def main_impl(args):
 
         logger.info(f"Imported {len(rels)} relations (before prune/filter)")
         pruned, _ = relations.step_prune(rels, 0, 0, pathlib.Path(args.DATADIR))
-        filtered = relations.step_filter(pruned, pathlib.Path(args.DATADIR))
-        rels = filtered
+        filtered = pyroclastic_rust.merge_relations_cls(
+            pruned, args.DATADIR, logging.getLogger("filter")
+        )
+        rels = [dict(_f) for _f in filtered]
 
     if args.bench:
         bench(rels, check=args.checkbench)
@@ -926,7 +929,7 @@ def main_impl(args):
     dim = len(basis1)
 
     # Compute at precision 0.01-0.001
-    h_app = algebra.h_approx(D, 100 * max(100, D.bit_length()) ** 2)
+    h_app = pyroclastic_rust.algebra.h_approx(D, 1_000_000)
     logger.info(f"Using approximate class number {h_app}")
 
     bigdets = []
