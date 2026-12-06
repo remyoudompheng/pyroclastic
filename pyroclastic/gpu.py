@@ -9,14 +9,20 @@ import subprocess
 
 logger = logging.getLogger("gpu")
 
+SHADER_CACHE = {}
 
-def compile(src, defines, entry="main"):
+
+def compile(src, defines):
+    defines = [f"-D{k}={v}" for k, v in defines.items()]
+    key = (src,) + tuple(defines)
+    if key in SHADER_CACHE:
+        return SHADER_CACHE[key]
+
     with importlib.resources.path("pyroclastic", src) as srcpath:
-        defines = [f"-D{k}={v}" for k, v in defines.items()]
         p = subprocess.Popen(
             ["glslc", "--target-env=vulkan1.3", "-I."]
             + defines
-            + [f"-fentry-point={entry}", "-fshader-stage=compute", str(srcpath), "-o-"],
+            + ["-fshader-stage=compute", str(srcpath), "-o-"],
             cwd=os.path.dirname(srcpath),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -25,6 +31,8 @@ def compile(src, defines, entry="main"):
         out, err = p.communicate(timeout=1)
     if p.returncode:
         raise EnvironmentError(f"shader compilation failed: code {p.returncode}")
+
+    SHADER_CACHE[key] = out
     return out
 
 
