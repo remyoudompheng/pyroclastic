@@ -6,6 +6,8 @@ use pyo3::prelude::*;
 
 mod algebra;
 mod filter;
+mod linalg;
+mod tests;
 
 #[pymodule]
 mod pyroclastic_rust {
@@ -30,6 +32,14 @@ mod pyroclastic_rust {
     use super::merge_relations_cls;
     #[pymodule_export]
     use super::merge_relations_gf2;
+
+    #[pymodule]
+    mod linalg {
+        #[pymodule_export]
+        use crate::dense_lattice_index_multiple;
+        #[pymodule_export]
+        use crate::sparse_lattice_index_multiple;
+    }
 }
 
 #[pyfunction]
@@ -70,4 +80,37 @@ fn merge_relations_gf2(
             .collect::<Vec<_>>(),
         logfunc,
     )
+}
+
+#[pyfunction]
+#[pyo3(signature=(rels, logger=None),
+        text_signature="(rels: list[list[tuple]], logger=None)")]
+fn sparse_lattice_index_multiple(
+    py: Python<'_>,
+    rels: Vec<Vec<(i32, i32)>>,
+    logger: Option<Py<PyAny>>,
+) -> Option<BigInt> {
+    let logfunc = |s: String| {
+        if let Some(l) = &logger {
+            let _ = l.call_method1(py, "info", (s,));
+        }
+    };
+    let (_basis, rows) = crate::filter::sparse_to_dense(&rels);
+    crate::linalg::lattice_index_multiple(&rows, logfunc)
+}
+
+#[pyfunction]
+#[pyo3(signature=(rows, logger=None),
+        text_signature="(rows: list[list[int]], logger=None)")]
+fn dense_lattice_index_multiple(
+    py: Python<'_>,
+    rows: Vec<Vec<BigInt>>,
+    logger: Option<Py<PyAny>>,
+) -> Option<BigInt> {
+    let logfunc = |s: String| {
+        if let Some(l) = &logger {
+            let _ = l.call_method1(py, "info", (s,));
+        }
+    };
+    crate::linalg::lattice_index_multiple(&rows, logfunc)
 }

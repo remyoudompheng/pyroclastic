@@ -48,9 +48,14 @@ where
     for maxmult in [
         4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100,
     ] {
-        merge_cls(&mut filtered, &mut pivots, basis.len(), maxmult, &logfunc);
+        let ok = merge_cls(&mut filtered, &mut pivots, basis.len(), maxmult, &logfunc);
+        if !ok {
+            break;
+        }
         clear_excess_cls(&mut filtered, basis.len(), 10, &logfunc);
-        if filtered.iter().map(|r| r.len()).sum::<usize>() > filtered.len() * MAX_WEIGHT {
+        if filtered.len() > 1000
+            && filtered.iter().map(|r| r.len()).sum::<usize>() > filtered.len() * MAX_WEIGHT
+        {
             break;
         }
     }
@@ -119,7 +124,8 @@ fn merge_cls<F>(
     ncols: usize,
     maxmult: usize,
     logfunc: F,
-) where
+) -> bool
+where
     F: Fn(String),
 {
     let mut counts = vec![0_u32; ncols];
@@ -195,6 +201,13 @@ fn merge_cls<F>(
                 rel_tgt.push((idx, c * tgt_coef));
             }
             simplify_rel_int(rel_tgt);
+            if rel_tgt.iter().any(|(_idx, e)| e.unsigned_abs() > 127) {
+                // Overflows int8, cannot be used
+                // Destroy relation to avoid failures.
+                rel_tgt.clear();
+                //logfunc(format!("Stop merging: {rel_tgt:?}"));
+                return false;
+            }
         }
         // Clear pivot
         for &(x, _) in &piv {
@@ -214,6 +227,55 @@ fn merge_cls<F>(
         "{maxmult}-merge: {nc} columns {nr} rows excess={} pivots={n_pivoted}/{n_pivots}",
         nr - nc
     ));
+    // Stop elimination if maxmult > nc
+    maxmult <= nc
+}
+
+pub(crate) fn sparse_to_dense(rels: &Vec<ClsRel>) -> (Vec<i32>, Vec<Vec<BigInt>>) {
+    let mut basis: Vec<i32> = Vec::with_capacity(rels.len());
+    let mut basis_idx = HashMap::<i32, i32>::new();
+    let mut counts = vec![];
+
+    for r in rels {
+        for &(p, _e) in r {
+            if !basis_idx.contains_key(&p) {
+                let idx = basis.len() as i32;
+                basis.push(p);
+                basis_idx.insert(p, idx);
+                counts.push(1);
+            } else {
+                let idx = basis_idx[&p];
+                counts[idx as usize] += 1;
+            };
+        }
+    }
+
+    let nr = rels.len();
+    let nc = counts.iter().filter(|&&x| x != 0).count();
+    // Select all pivots and order by increasing multiplicity.
+    let mut pivots = vec![];
+    for (idx, &c) in counts.iter().enumerate() {
+        if 0 < c {
+            pivots.push(idx as i32);
+        }
+    }
+    assert_eq!(pivots.len(), nc);
+    pivots.sort_by_key(|&idx| counts[idx as usize]);
+    let mut revidx = vec![0; counts.len()];
+    for (idx, p) in pivots.iter().enumerate() {
+        revidx[*p as usize] = idx;
+    }
+    // Convert relations to dense vectors
+    let mut dense = Vec::with_capacity(nr);
+    for r in rels {
+        let mut arr = vec![BigInt::ZERO; nc];
+        for (p, e) in r {
+            let idx = basis_idx[p];
+            arr[revidx[idx as usize]] = BigInt::from(*e);
+        }
+        dense.push(arr);
+    }
+    (basis, dense)
 }
 
 fn simplify_rel_int(rel: &mut ClsRel) {

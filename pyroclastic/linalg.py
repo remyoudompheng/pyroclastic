@@ -978,6 +978,7 @@ def main_impl(args):
     logger.info(f"Found class number {h=}")
     with open(datadir / "classnumber", "w") as f:
         print(h, file=f)
+    return h
 
 
 def bench(rels, check=False):
